@@ -953,7 +953,7 @@ def pin_clock():
 
     # The real one reads os.urandom, which no seed reaches.
     def uuid4():
-        stream, frame = ids, sys._getframe(1)
+        stream, frame = ids, sys._getframe()
         while frame:
             # A call can import a module too, and later cases keep what that module made.
             if frame.f_code.co_filename.startswith("<frozen importlib._bootstrap"):

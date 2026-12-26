@@ -881,8 +881,11 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
         "pyuuid",
         "pyuuid_ids.py",
         "pyuuid-ids-rs",
-        "import random\n\
+        "import _thread\n\
+         import itertools\n\
+         import random\n\
          import threading\n\
+         import time\n\
          import uuid\n\
          from concurrent.futures import ThreadPoolExecutor\n\
          from uuid import uuid4\n\n\
@@ -894,7 +897,15 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
          worker = threading.Thread(target=lambda: ids.append(uuid4()))\n    \
          worker.start()\n    \
          worker.join()\n    \
-         return f\"{name}|{random.getrandbits(32)}|{LOADED.hex}|{STARTED.hex}|{ids[0].hex}|{ids[1]}|{ids[2].hex}\"\n",
+         return f\"{name}|{random.getrandbits(32)}|{LOADED.hex}|{STARTED.hex}|{ids[0].hex}|{ids[1]}|{ids[2].hex}\"\n\n\n\
+         def native_id(name: str) -> str:\n    \
+         ids = []\n    \
+         _thread.start_new_thread(ids.extend, (itertools.islice(iter(uuid.uuid4, None), 1),))\n    \
+         for _ in range(1000):\n        \
+         if ids:\n            \
+         break\n        \
+         time.sleep(0.005)\n    \
+         return name + ids[0].hex\n",
         // `random` is drawn first here and last in the original: the UUIDs do not move it.
         "use std::sync::LazyLock;\n\n\
          mod pinned;\n\n\
@@ -908,7 +919,9 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
          .map_err(|_| \"RuntimeError: worker\")?;\n    \
          let first = [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join(\"-\");\n    \
          let [loaded, started, lazy] = *IMPORTED;\n    \
-         Ok(format!(\"{name}|{n}|{loaded:032x}|{started:032x}|{lazy:032x}|{first}|{last:032x}\"))\n}\n",
+         Ok(format!(\"{name}|{n}|{loaded:032x}|{started:032x}|{lazy:032x}|{first}|{last:032x}\"))\n}\n\n\
+         pub fn native_id(name: String) -> Result<String, String> {\n    \
+         Ok(format!(\"{name}{:032x}\", pinned::uuid4(|| 0)))\n}\n",
     );
     // Imported by the first call and kept for the later ones.
     std::fs::write(
@@ -927,6 +940,10 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
     );
     for line in cases.lines() {
         let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        if case["fn"] != "new_ids" {
+            assert!(case["ok"].is_string(), "{line}");
+            continue;
+        }
         let ids: std::collections::HashSet<String> = case["ok"]
             .as_str()
             .unwrap()

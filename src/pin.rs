@@ -58,7 +58,7 @@ pub fn supported(m: &Manifest) -> bool {
 
 static PINNED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\bnew Date\b|\bDate\.now\b|\bDate\(|\bMath\.random\b|\btime\.time(_ns)?\(|\bfrom time import\b|\b(utc)?now\(|\btoday\(|\brandom\.[a-z]|\bfrom random import[\s(]+[a-z*]|\buuid\.uuid4\b|\bfrom uuid import\s*(\([^)]*|[^\n(]*)\buuid4\b",
+        r"\bnew Date\b|\bDate\.now\b|\bDate\(|\bMath\.random\b|\btime\.time(_ns)?\(|\bfrom time import\b|\b(utc)?now\(|\btoday\(|\brandom\.[a-z]|\bfrom random import[\s(]+[a-z*]|\buuid\.uuid4\b|\bfrom uuid import\s*(\([^)]*|[^\n(]*)\buuid4\b|\bimport uuid as \w",
     )
     .unwrap()
 });
@@ -665,10 +665,14 @@ mod tests {
         let fast = settles("from fastuuid import uuid4\nx = uuid4()\n");
         let fast_as_uuid = settles("import fastuuid as uuid\nx = uuid.uuid4()\n");
         let by_name = settles("import uuid\nx = [uuid.uuid4(), getattr(uuid, name)()]\n");
+        let renamed = settles("import uuid as u\ndef f():\n    return str(u.uuid4())\n");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((fast, fast_as_uuid, by_name), (false, false, false));
         assert_eq!((module, named, uuid4), (true, true, true));
-        assert_eq!((factory, wrapped, variable), (true, true, false));
+        assert_eq!(
+            (factory, wrapped, variable, renamed),
+            (true, true, false, true)
+        );
         assert_eq!((own, imported, both, uuid1), (false, false, false, false));
     }
 
