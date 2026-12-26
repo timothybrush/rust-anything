@@ -1051,44 +1051,11 @@ pub(crate) fn go_string_shape(go_ty: &str, defined_strings: &HashSet<String>) ->
     GoStringShape::None
 }
 
-fn is_pure_json_value_type(ty: &str) -> bool {
-    let ty = ty.trim();
-    if matches!(ty, "Value" | "serde_json::Value") {
-        return true;
-    }
-    for head in ["Option", "Vec"] {
-        if let Some(inner) = ty
-            .strip_prefix(head)
-            .and_then(|s| s.strip_prefix('<'))
-            .and_then(|s| s.strip_suffix('>'))
-        {
-            return is_pure_json_value_type(inner);
-        }
-    }
-    for head in ["HashMap", "BTreeMap", "IndexMap"] {
-        let rest = ty
-            .strip_prefix(head)
-            .or_else(|| ty.strip_prefix(&format!("std::collections::{head}")));
-        if let Some(args) = rest
-            .and_then(|s| s.strip_prefix('<'))
-            .and_then(|s| s.strip_suffix('>'))
-            && let Some((k, v)) = args.split_once(',')
-            && k.trim() == "String"
-        {
-            return is_pure_json_value_type(v);
-        }
-    }
-    false
-}
-
 fn port_takes_bytes_json(go_ty: &str, port_ty: &str, defined_strings: &HashSet<String>) -> bool {
     let base = port_ty
         .trim()
         .strip_prefix("&mut ")
         .unwrap_or(port_ty.trim());
-    if is_pure_json_value_type(base) {
-        return true;
-    }
     match go_string_shape(go_ty, defined_strings) {
         GoStringShape::Scalar => matches!(base, "Vec<u8>" | "Option<Vec<u8>>"),
         GoStringShape::Seq => matches!(base, "Vec<Vec<u8>>" | "Option<Vec<Vec<u8>>>"),
@@ -1097,149 +1064,32 @@ fn port_takes_bytes_json(go_ty: &str, port_ty: &str, defined_strings: &HashSet<S
 }
 
 const BYTES_ENCODE_HELPERS_GO: &str = r#"
-func rustAnythingHasInvalidUTF8(rv reflect.Value, depth int) bool {
-	if !rv.IsValid() || depth > 64 {
-		return false
-	}
-	switch rv.Kind() {
-	case reflect.String:
-		return !rustAnythingUtf8.ValidString(rv.String())
-	case reflect.Pointer, reflect.Interface:
-		return !rv.IsNil() && rustAnythingHasInvalidUTF8(rv.Elem(), depth+1)
-	case reflect.Slice, reflect.Array:
-		if rv.Kind() == reflect.Slice && rv.IsNil() {
-			return false
-		}
-		if !rustAnythingStringType(rv.Type().Elem()) {
-			return false
-		}
-		for i := 0; i < rv.Len(); i++ {
-			if rustAnythingHasInvalidUTF8(rv.Index(i), depth+1) {
-				return true
-			}
-		}
-	case reflect.Map:
-		if rv.IsNil() || rv.Type().Key().Kind() != reflect.String || !rustAnythingStringType(rv.Type().Elem()) {
-			return false
-		}
-		for iter := rv.MapRange(); iter.Next(); {
-			if rustAnythingHasInvalidUTF8(iter.Value(), depth+1) {
-				return true
-			}
-		}
-	case reflect.Struct:
-		if !rustAnythingStringType(rv.Type()) {
-			return false
-		}
-		t := rv.Type()
-		for i := 0; i < t.NumField(); i++ {
-			field := t.Field(i)
-			if field.IsExported() && field.Tag.Get("json") != "-" && rustAnythingHasInvalidUTF8(rv.Field(i), depth+1) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// rustAnythingEncodeBytes preserves invalid UTF-8 strings at any depth as `{"$bytes": [...]}`
-// for JSON-path ports that accept byte-exact strings (`Vec<u8>` or `serde_json::Value`), while
-// also encoding non-finite floats and nil string-keyed maps before any container's element type
-// is erased to `[]any`. Values whose strings are all valid UTF-8 are returned untouched.
+// rustAnythingEncodeBytes passes a string, or a list of strings, that is not valid UTF-8 as
+// `{"$bytes": [...]}` to a port that takes its bytes (`Vec<u8>`).
 func rustAnythingEncodeBytes(v any) any {
 	rv := reflect.ValueOf(v)
-	if !rustAnythingHasInvalidUTF8(rv, 0) {
-		return v
-	}
-	return rustAnythingEncodeBytesValue(rv, 0)
-}
-
-func rustAnythingEncodeBytesValue(rv reflect.Value, depth int) any {
-	if !rv.IsValid() {
-		return nil
-	}
-	if depth > 64 {
-		return rv.Interface()
-	}
 	switch rv.Kind() {
-	case reflect.Float32, reflect.Float64:
-		f := rv.Float()
-		switch {
-		case math.IsNaN(f):
-			return map[string]string{"$num": "NaN"}
-		case math.IsInf(f, 1):
-			return map[string]string{"$num": "Infinity"}
-		case math.IsInf(f, -1):
-			return map[string]string{"$num": "-Infinity"}
-		case f == 0 && math.Signbit(f):
-			return map[string]string{"$num": "-0"}
-		}
-		return rv.Interface()
 	case reflect.String:
 		s := rv.String()
 		if rustAnythingUtf8.ValidString(s) {
-			return s
+			return v
 		}
 		raw := make([]int, len(s))
-		for i := 0; i < len(s); i++ {
+		for i := range raw {
 			raw[i] = int(s[i])
 		}
 		return map[string]any{"$bytes": raw}
-	case reflect.Pointer, reflect.Interface:
-		if rv.IsNil() {
-			return nil
-		}
-		return rustAnythingEncodeBytesValue(rv.Elem(), depth+1)
 	case reflect.Slice, reflect.Array:
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
-			return rv.Interface()
+			return v
 		}
-		if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
-			return rv.Interface()
+		items := make([]any, rv.Len())
+		for i := range items {
+			items[i] = rustAnythingEncodeBytes(rv.Index(i).Interface())
 		}
-		elem := rv.Type().Elem()
-		for i := 0; i < 64 && elem.Kind() == reflect.Pointer; i++ {
-			elem = elem.Elem()
-		}
-		if !rustAnythingStringType(elem) && !rustAnythingFloatType(elem) && !rustAnythingMapType(elem) {
-			return rv.Interface()
-		}
-		out := make([]any, rv.Len())
-		for i := range out {
-			out[i] = rustAnythingEncodeBytesValue(rv.Index(i), depth+1)
-		}
-		return out
-	case reflect.Map:
-		if rv.Type().Key().Kind() != reflect.String {
-			return rv.Interface()
-		}
-		if rv.IsNil() {
-			return map[string]any{}
-		}
-		out := make(map[string]any, rv.Len())
-		for iter := rv.MapRange(); iter.Next(); {
-			out[iter.Key().String()] = rustAnythingEncodeBytesValue(iter.Value(), depth+1)
-		}
-		return out
-	case reflect.Struct:
-		out := map[string]any{}
-		t := rv.Type()
-		for i := 0; i < t.NumField(); i++ {
-			field := t.Field(i)
-			tag := field.Tag.Get("json")
-			if !field.IsExported() || tag == "-" {
-				continue
-			}
-			name, omit := rustAnythingJSONField(field)
-			value := rv.Field(i)
-			if omit && rustAnythingJSONEmpty(value) {
-				continue
-			}
-			out[name] = rustAnythingEncodeBytesValue(value, depth+1)
-		}
-		return out
+		return items
 	}
-	return rv.Interface()
+	return v
 }
 "#;
 

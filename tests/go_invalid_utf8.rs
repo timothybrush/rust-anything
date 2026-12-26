@@ -3,9 +3,10 @@
 //! 1. When a Go port keeps `String`, invalid UTF-8 bytes must decode as one U+FFFD per invalid
 //!    byte (matching Go's `range`, `utf8.DecodeRuneInString` and `encoding/json`), rather than
 //!    Rust's `String::from_utf8_lossy` maximal-subpart collapse.
-//! 2. When a Go port opts into `Vec<u8>` (or `serde_json::Value` with `{"$bytes": [...]}`) for a
-//!    Go `string`, arbitrary non-UTF-8 bytes must round-trip untouched across typed cgo calls,
-//!    the binary wire, the JSON fallback, and `record`/`diff`.
+//! 2. When a Go port opts into `Vec<u8>` for a Go `string`, arbitrary non-UTF-8 bytes must
+//!    round-trip untouched across typed cgo calls, the binary wire, the JSON fallback, and
+//!    `record`/`diff`.
+//! 3. A string inside a struct or a `serde_json::Value` argument stays text, decoded as in 1.
 
 mod common;
 
@@ -93,6 +94,20 @@ func SplitRaw(s string) (string, string) {
 
 func EchoRow(r Row) Row {
 	return r
+}
+
+func RowLabel(r Row) string {
+	if r.Text == "" {
+		return "unnamed"
+	}
+	return "x:" + strings.ToLower(r.Text)
+}
+
+func RowLabelWithUint(r Row, id uint64) string {
+	if id == 0 {
+		return RowLabel(r)
+	}
+	return RowLabel(r)
 }
 
 func TagWithUint(s string, id uint64) string {
@@ -245,6 +260,19 @@ pub fn split_raw(s: Vec<u8>) -> Result<Value, String> {
 
 pub fn echo_row(r: Value) -> Result<Value, String> {
     Ok(r)
+}
+
+pub fn row_label(r: Value) -> Result<String, String> {
+    let text = r["text"].as_str().unwrap_or_default();
+    Ok(if text.is_empty() {
+        "unnamed".into()
+    } else {
+        format!("x:{}", go_lower_str(text))
+    })
+}
+
+pub fn row_label_with_uint(r: Value, _id: u64) -> Result<String, String> {
+    row_label(r)
 }
 
 pub fn tag_with_uint(s: Vec<u8>, _id: u64) -> Result<Vec<u8>, String> {
@@ -420,8 +448,20 @@ func TestInvalidUTF8AcrossBridgePaths(t *testing.T) {
 	}
 
 	row := EchoRow(Row{Text: "x\xe0\xa0\xff"})
-	if row.Text != "x\xe0\xa0\xff" {
-		t.Fatalf("EchoRow: got %s, want %s", hex.EncodeToString([]byte(row.Text)), hex.EncodeToString([]byte("x\xe0\xa0\xff")))
+	if row.Text != "x\ufffd\ufffd\ufffd" {
+		t.Fatalf("EchoRow: got %s", hex.EncodeToString([]byte(row.Text)))
+	}
+	for _, text := range []string{"", "Ok", "\xff", "A\xe1\x80"} {
+		want := "unnamed"
+		if text != "" {
+			want = "x:" + strings.ToLower(text)
+		}
+		if got := RowLabel(Row{Text: text}); got != want {
+			t.Fatalf("RowLabel(%q): got %q, want %q", text, got, want)
+		}
+		if got := RowLabelWithUint(Row{Text: text}, 9); got != want {
+			t.Fatalf("RowLabelWithUint(%q): got %q, want %q", text, got, want)
+		}
 	}
 	validRow := EchoRow(Row{Text: `{"$bytes":[1,2]}`})
 	if validRow.Text != `{"$bytes":[1,2]}` {
@@ -437,10 +477,10 @@ func TestInvalidUTF8AcrossBridgePaths(t *testing.T) {
 
 	// 4) JSON fallback struct, Value param, defined string, fixed [2]string, nil Option<Vec<Vec<u8>>>,
 	//    mutating effects, and negative control [2]byte with Vec<u8> port.
-	if got := TagRowWithUint(Row{Text: "x\xe0\xa0\xff"}, 9); got.Text != "x\xe0\xa0\xff" {
+	if got := TagRowWithUint(Row{Text: "x\xe0\xa0\xff"}, 9); got.Text != "x\ufffd\ufffd\ufffd" {
 		t.Fatalf("TagRowWithUint: got %s", hex.EncodeToString([]byte(got.Text)))
 	}
-	if got := TagValueWithUint("A\xe1\x80B", 9); got != "A\xe1\x80B" {
+	if got := TagValueWithUint("A\xe1\x80B", 9); got != "A\ufffd\ufffdB" {
 		t.Fatalf("TagValueWithUint: got %s", hex.EncodeToString([]byte(got)))
 	}
 	if got := EchoLabel(Label("L\xe1\x80")); got != Label("L\xe1\x80") {
@@ -467,7 +507,7 @@ func TestInvalidUTF8AcrossBridgePaths(t *testing.T) {
 	}
 
 	// 5) JSON fallback slices, fixed arrays, and nested slices carrying BOTH invalid UTF-8 and
-	//    non-finite floats (NaN, +Inf, -Inf, -0) must preserve both `$bytes` and `$num` markers.
+	//    non-finite floats (NaN, +Inf, -Inf, -0) keep the floats and read the text per byte.
 	fRows := []FloatRow{
 		{Text: "a\xe1\x80", N: math.NaN()},
 		{Text: "ok", N: math.Inf(1)},
@@ -475,9 +515,9 @@ func TestInvalidUTF8AcrossBridgePaths(t *testing.T) {
 	}
 	gotFRows := TagFloatRowsWithUint(fRows, 9)
 	if len(gotFRows) != 3 ||
-		gotFRows[0].Text != "a\xe1\x80" || !math.IsNaN(gotFRows[0].N) ||
+		gotFRows[0].Text != "a\ufffd\ufffd" || !math.IsNaN(gotFRows[0].N) ||
 		gotFRows[1].Text != "ok" || !math.IsInf(gotFRows[1].N, 1) ||
-		gotFRows[2].Text != "z\xff" || gotFRows[2].N != 0 || !math.Signbit(gotFRows[2].N) {
+		gotFRows[2].Text != "z\ufffd" || gotFRows[2].N != 0 || !math.Signbit(gotFRows[2].N) {
 		t.Fatalf("TagFloatRowsWithUint: got %+v", gotFRows)
 	}
 	fArr := [2]FloatRow{
@@ -486,24 +526,14 @@ func TestInvalidUTF8AcrossBridgePaths(t *testing.T) {
 	}
 	gotFArr := TagFloatArrayWithUint(fArr, 9)
 	if gotFArr[0].Text != "ok" || !math.IsNaN(gotFArr[0].N) ||
-		gotFArr[1].Text != "b\xe0\xa0" || !math.IsInf(gotFArr[1].N, -1) {
+		gotFArr[1].Text != "b\ufffd\ufffd" || !math.IsInf(gotFArr[1].N, -1) {
 		t.Fatalf("TagFloatArrayWithUint: got %+v", gotFArr)
 	}
 	gotNested := TagNestedFloatRowsWithUint([][]FloatRow{fRows[:2]}, 9)
 	if len(gotNested) != 1 || len(gotNested[0]) != 2 ||
-		gotNested[0][0].Text != "a\xe1\x80" || !math.IsNaN(gotNested[0][0].N) ||
+		gotNested[0][0].Text != "a\ufffd\ufffd" || !math.IsNaN(gotNested[0][0].N) ||
 		gotNested[0][1].Text != "ok" || !math.IsInf(gotNested[0][1].N, 1) {
 		t.Fatalf("TagNestedFloatRowsWithUint: got %+v", gotNested)
-	}
-
-	// Interface slices (`[]any`) carrying invalid UTF-8 strings and non-finite floats must also
-	// encode both `$bytes` and `$num` markers cleanly.
-	anyEncoded, err := json.Marshal(rustAnythingEncode(rustAnythingEncodeBytes([]any{string([]byte{0xff}), math.NaN()})))
-	if err != nil {
-		t.Fatalf("rustAnythingEncodeBytes([]any) failed to marshal: %v", err)
-	}
-	if string(anyEncoded) != `[{"$bytes":[255]},{"$num":"NaN"}]` {
-		t.Fatalf("rustAnythingEncodeBytes([]any): got %s", anyEncoded)
 	}
 
 	// 6) Binary wire & JSON fallback mixed aggregates (`MixedRow<Value>` with typed `text: String`
@@ -589,10 +619,7 @@ fn go_string_ports_match_go_invalid_utf8_and_byte_exact_vec_u8() {
             "{\"fn\":\"Strip\",\"args\":[{\"$bytes\":[32,97,224,160,98,9]}]}\n",
             "{\"fn\":\"Prefix\",\"args\":[{\"$bytes\":[97,225,128]},2]}\n",
             "{\"fn\":\"EchoSlice\",\"args\":[[{\"$bytes\":[97,225,128,98]},\"ok\"]]}\n",
-            "{\"fn\":\"EchoRow\",\"args\":[{\"text\":{\"$bytes\":[120,255]}}]}\n",
-            "{\"fn\":\"EchoRow\",\"args\":[{\"text\":{\"\\u0024bytes\":[120,255]}}]}\n",
             "{\"fn\":\"TagWithUint\",\"args\":[{\"$bytes\":[65,225,128,66]},9007199254740993]}\n",
-            "{\"fn\":\"TagRowWithUint\",\"args\":[{\"text\":{\"$bytes\":[120,224,160,255]}},9]}\n",
             "{\"fn\":\"EchoLabel\",\"args\":[{\"$bytes\":[76,225,128]}]}\n",
             "{\"fn\":\"EchoPairArray\",\"args\":[[{\"$bytes\":[97,225]},{\"$bytes\":[98,128]}]]}\n",
             "{\"fn\":\"FlipPairBytes\",\"args\":[[1,2]]}\n",
@@ -616,8 +643,8 @@ fn go_string_ports_match_go_invalid_utf8_and_byte_exact_vec_u8() {
     })
     .unwrap();
     assert_eq!(
-        recorded.cases, 15,
-        "expected 15 valid cases (4 malformed $bytes markers rejected): {recorded:?}"
+        recorded.cases, 12,
+        "expected 12 valid cases (4 malformed $bytes markers rejected): {recorded:?}"
     );
     let cases = std::fs::read_to_string(out.join(harness::CASES)).unwrap();
     let cases: Vec<serde_json::Value> = cases
@@ -633,7 +660,7 @@ fn go_string_ports_match_go_invalid_utf8_and_byte_exact_vec_u8() {
         let found = cases
             .iter()
             .any(|case| case["fn"] == input["fn"] && case["args"] == input["args"]);
-        assert_eq!(found, i < 15, "unexpected recording status for {input}");
+        assert_eq!(found, i < 12, "unexpected recording status for {input}");
     }
 
     harness::build(&out).unwrap();
@@ -645,7 +672,7 @@ fn go_string_ports_match_go_invalid_utf8_and_byte_exact_vec_u8() {
         node_args: &[],
     })
     .unwrap();
-    assert_eq!((diff.failed, diff.passed), (0, 15), "{diff:#?}");
+    assert_eq!((diff.failed, diff.passed), (0, 12), "{diff:#?}");
 
     std::fs::write(out.join("go/pystr_test.go"), GO_TEST).unwrap();
     let go_test = process::output(
