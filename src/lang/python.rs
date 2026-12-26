@@ -3133,7 +3133,9 @@ pub fn exports_in(
         if !dataclass && !typed_dict {
             opaque_class_names.push(name.clone());
         }
-        class_names.push(name);
+        if !typed_dict {
+            class_names.push(name);
+        }
     }
     let overloads = overload_stubs(root, source);
     for item in named_children(root) {
@@ -5691,28 +5693,21 @@ fn class(
                     }
                     let mut type_params = class_type_params.clone();
                     type_params.extend(type_parameter_names(definition, source));
-                    let return_hint = definition.child_by_field_name("return_type");
-                    let returns_self = return_hint.is_some_and(|hint| {
-                        named_class(
-                            text(hint, source),
-                            &["Self".to_string()],
-                            &visible_aliases,
-                            file_aliases,
-                            &BTreeSet::new(),
-                        )
-                        .is_some()
-                    });
-                    let returns_class = return_hint.is_some_and(|hint| {
-                        named_class(
-                            text(hint, source),
-                            all_classes,
-                            &visible_aliases,
-                            file_aliases,
-                            &type_params,
-                        )
-                        .is_some()
-                    });
-                    if returns_self || returns_class {
+                    let mut returned = all_classes.to_vec();
+                    returned.extend(["Self".into(), ".Self".into(), format!(".{name}")]);
+                    let returns_instance = definition
+                        .child_by_field_name("return_type")
+                        .is_some_and(|hint| {
+                            named_class(
+                                text(hint, source),
+                                &returned,
+                                &visible_aliases,
+                                file_aliases,
+                                &type_params,
+                            )
+                            .is_some()
+                        });
+                    if returns_instance {
                         blockers.push(format!("method `{}` returns an instance", f.name));
                     }
                     if f.blocker.is_none() {
@@ -5905,7 +5900,6 @@ fn named_class(
     expanded
         .text
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-        .filter_map(|word| word.trim_matches('.').rsplit('.').next())
         .find(|word| classes.iter().any(|class| class == word))
         .map(str::to_string)
 }
@@ -6998,6 +6992,66 @@ class Parser:
             "{:?}",
             parser.blocker
         );
+    }
+
+    #[test]
+    fn plain_dicts_and_classes_of_other_modules_do_not_block_returns_or_parameters() {
+        let src = r#"import datetime
+import typing
+from dataclasses import dataclass
+from typing import TypedDict
+
+@dataclass
+class Text:
+    value: int
+
+class date:
+    pass
+
+class Row(TypedDict):
+    name: str
+
+def label(x: int) -> typing.Text:
+    return str(x)
+
+def year(d: datetime.date) -> int:
+    return d.year
+
+def row(name: str) -> Row:
+    return {"name": name}
+
+def own(x: int) -> Text:
+    return Text(x)
+
+class Shelf:
+    def __init__(self, name: str):
+        self._name = name
+
+    def title(self) -> typing.Text:
+        return self._name
+
+    def row(self, name: str) -> Row:
+        return {"name": self._name + name}
+
+    def rows(self) -> list[Row]:
+        return []
+
+class Maker:
+    def make(self) -> list[Text]:
+        return []
+"#;
+        let (fns, classes) = exports("shelf.py", src);
+        let function = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        let class = |name: &str| {
+            let class = classes.iter().find(|c| c.name == name).unwrap();
+            class.blocker.clone()
+        };
+        for name in ["label", "year", "row"] {
+            assert_eq!(function(name), None, "{name}");
+        }
+        assert!(function("own").unwrap().contains("instance of `Text`"));
+        assert_eq!(class("Shelf"), None);
+        assert!(class("Maker").unwrap().contains("method `make` returns"));
     }
 
     #[test]
