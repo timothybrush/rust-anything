@@ -70,6 +70,7 @@ test('selects the glibc or musl binary for the host', { skip }, (t) => {
     [{ TEST_PLATFORM: 'linux', TEST_ARCH: 'x64', RUST_ANYTHING_LIBC: 'typo' }, 'linux-x64-musl'],
     [{ TEST_PLATFORM: 'linux', TEST_ARCH: 'x64', TEST_GLIBC: '2.39' }, 'linux-x64'],
     [{ TEST_PLATFORM: 'linux', TEST_ARCH: 'x64' }, 'linux-x64-musl'],
+    [{ TEST_PLATFORM: 'linux', TEST_ARCH: 'x64', RUST_ANYTHING_LIBC: 'glibc' }, 'linux-x64'],
     [{ TEST_PLATFORM: 'linux', TEST_ARCH: 'arm64', TEST_GLIBC: '2.39' }, 'linux-arm64'],
     [{ TEST_PLATFORM: 'linux', TEST_ARCH: 'arm64' }, 'linux-arm64-musl'],
     [{ TEST_PLATFORM: 'darwin', TEST_ARCH: 'arm64' }, 'darwin-arm64'],
