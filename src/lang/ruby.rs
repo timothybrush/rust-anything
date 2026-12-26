@@ -1303,6 +1303,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let mut out: Vec<Candidate> = Vec::new();
     // Visibility belongs to the receiver: reopening a class shares it with the last definition.
     let mut hidden: HashMap<String, HashSet<String>> = HashMap::new();
+    let objects = object_constants(tree.root_node(), source);
     for child in named_children(tree.root_node()) {
         match child.kind() {
             "module" | "class" => {
@@ -1322,6 +1323,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 if let Some(constant) = child
                     .child_by_field_name("object")
                     .and_then(|object| constant_receiver(object, source))
+                    .filter(|constant| !objects.contains(constant))
                     && let Some(method) = method_fn(path, &constant, child, source, &lines)
                 {
                     if let Some(names) = hidden.get_mut(&constant) {
@@ -1339,6 +1341,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 let Some(receiver) = child
                     .child_by_field_name("value")
                     .and_then(|value| constant_receiver(value, source))
+                    .filter(|constant| !objects.contains(constant))
                 else {
                     continue;
                 };
@@ -1418,6 +1421,35 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     });
     out.reverse();
     out.into_iter().map(|f| f.method).collect()
+}
+
+fn object_constants(root: Node<'_>, source: &str) -> HashSet<String> {
+    named_children(root)
+        .into_iter()
+        .filter(|node| matches!(node.kind(), "assignment" | "operator_assignment"))
+        .filter_map(|node| {
+            let left = node.child_by_field_name("left")?;
+            let right = node.child_by_field_name("right")?;
+            (left.kind() == "constant" && !makes_namespace(right, source))
+                .then(|| text(left, source).to_string())
+        })
+        .collect()
+}
+
+fn makes_namespace(value: Node<'_>, source: &str) -> bool {
+    let field = |name| {
+        value
+            .child_by_field_name(name)
+            .map_or("", |node| text(node, source))
+    };
+    match value.kind() {
+        "constant" | "scope_resolution" => true,
+        "call" => matches!(
+            (field("receiver"), field("method")),
+            ("Class" | "Module" | "Struct", "new") | ("Data", "define")
+        ),
+        _ => false,
+    }
 }
 
 /// The name of a constant receiver, unwrapping parentheses: `Calculator` in `def Calculator.add`
@@ -2685,6 +2717,47 @@ end; gem "puma"
             .expect("generated Ruby wrapper");
         assert!(wrapper.contains("def triple"), "{wrapper}");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn singleton_methods_of_a_plain_object_are_not_exports() {
+        let src = r#"
+MISSING = Object.new
+def MISSING.inspect
+  "MISSING"
+end
+MISSING.freeze
+
+ROUTES = {}
+def ROUTES.add(path, handler)
+  self[path] = handler
+end
+
+LOG = Struct.new(:lines).new([])
+class << LOG
+  def push(line) = lines << line
+end
+
+Point = Struct.new(:x, :y)
+def Point.parse(text) = text
+
+Shape = Class.new(Base) do
+  def area = 1
+end
+def Shape.unit(n) = n
+
+Alias = Point
+def Alias.zero(n) = n
+
+module Lookup
+  def self.find(h, key) = h[key]
+end
+"#;
+        let names: Vec<String> = exports("lib/lookup.rb", src)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["parse", "unit", "zero", "find"]);
     }
 
     #[test]
