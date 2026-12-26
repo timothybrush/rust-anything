@@ -1111,7 +1111,7 @@ fn method_fn(
             } else {
                 let split = rest.find(char::is_whitespace)?;
                 let (pname, rest) = rest.split_at(split);
-                let types = rest.trim_start().strip_prefix('[')?.split(']').next()?;
+                let (types, _) = rest.trim_start().strip_prefix('[')?.split_once(']')?;
                 (pname, types)
             };
             if pname.trim_start_matches(':').trim_end_matches(':') != p {
@@ -1123,8 +1123,8 @@ fn method_fn(
     let returns = doc
         .iter()
         .find_map(|l| {
-            let rest = tag_rest(l, "@return")?.strip_prefix('[')?;
-            Some(yard_to_ts(rest.split(']').next()?))
+            let (types, _) = tag_rest(l, "@return")?.strip_prefix('[')?.split_once(']')?;
+            Some(yard_to_ts(types))
         })
         .unwrap_or_else(|| "unknown".into());
     let mut blocker = None;
@@ -2531,5 +2531,34 @@ end
         let ign = fns.iter().find(|f| f.name == "ignored").unwrap();
         assert_eq!(ign.params[0].ts_type, "unknown");
         assert_eq!(ign.returns, "unknown");
+    }
+
+    #[test]
+    fn yard_tags_require_closing_bracket() {
+        let src = "\
+module Demo
+  # @param count [String
+  # @param count [Integer]
+  # @return\t[String
+  # @return [Integer]
+  def self.recover(count)
+    count
+  end
+
+  # @param text [String
+  # @return [Boolean
+  def self.unclosed(text)
+    text
+  end
+end
+";
+        let fns = exports("demo.rb", src);
+        let rec = fns.iter().find(|f| f.name == "recover").unwrap();
+        assert_eq!(rec.params[0].ts_type, "int");
+        assert_eq!(rec.returns, "int");
+
+        let unc = fns.iter().find(|f| f.name == "unclosed").unwrap();
+        assert_eq!(unc.params[0].ts_type, "unknown");
+        assert_eq!(unc.returns, "unknown");
     }
 }
