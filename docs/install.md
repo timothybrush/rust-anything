@@ -70,7 +70,7 @@ cargo install --path .
 The plugin starts `rust-anything mcp` from `PATH`. If the binary is missing in a cloud
 environment, add an installation command to the environment's setup script.
 The npm package ships prebuilt binaries for macOS (arm64, x64), Linux with glibc (arm64, x64) and
-Windows x64. Releases after 6.4.0 also ship binaries for Linux with musl (arm64, x64, including
+Windows x64. Since 6.4.1 there are also binaries for Linux with musl (arm64, x64, including
 Alpine), in the npm package and as static `x86_64-unknown-linux-musl` and
 `aarch64-unknown-linux-musl` tarballs on GitHub. They run on glibc systems too old for the glibc
 build, but a musl build leaves the host's native build out of `package` output and skips the anneal
