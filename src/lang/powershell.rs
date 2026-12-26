@@ -65,7 +65,7 @@ pub(crate) fn decode_source(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>> {
     let (encoding, skip) = encoding_rs::Encoding::for_bom(bytes).unwrap_or((encoding_rs::UTF_8, 0));
     encoding
         .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
-        .ok_or_else(|| anyhow::anyhow!("invalid {} PowerShell source", encoding.name()))
+        .ok_or_else(|| anyhow::anyhow!("invalid {} source", encoding.name()))
 }
 
 /// Preserve the original BOM and byte order, including UTF-8 with or without a BOM.
